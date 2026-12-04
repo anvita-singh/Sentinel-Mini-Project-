@@ -1,5 +1,6 @@
 import sys
 import os
+import csv
 import time
 from collections import deque
 import numpy as np
@@ -19,9 +20,40 @@ st.title("SENTINEL — Predictive Maintenance Dashboard")
 
 if "history" not in st.session_state:
     st.session_state.history = deque(maxlen=30)
+if "recorded_rows" not in st.session_state:
+    st.session_state.recorded_rows = 0
+
+# Exact 15 fused feature columns expected by Person 3's ML pipeline
+CSV_COLUMNS = [
+    "timestamp",
+    "surface_temperature",
+    "current",
+    "rpm",
+    "vibration_x",
+    "vibration_y",
+    "vibration_z",
+    "vibration_mag",
+    "thermal_max",
+    "thermal_min",
+    "thermal_mean",
+    "thermal_std",
+    "thermal_range",
+    "hotspot_count",
+    "center_vs_border_diff",
+    "thermal_rate_of_change",
+]
+
+def append_row_to_csv(filepath: str, row_dict: dict):
+    os.makedirs(os.path.dirname(filepath), exist_ok=True)
+    file_exists = os.path.isfile(filepath) and os.path.getsize(filepath) > 0
+    with open(filepath, mode="a", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS)
+        if not file_exists:
+            writer.writeheader()
+        writer.writerow({col: row_dict[col] for col in CSV_COLUMNS})
 
 # --- Sidebar: Data Source & Controls ---
-st.sidebar.header("Data Source")
+st.sidebar.header("1. Data Source")
 data_mode = st.sidebar.radio(
     "Select Input Mode",
     ["Simulated Stream (Testing)", "ESP32 USB Serial (Live Hardware)"]
@@ -37,9 +69,17 @@ if data_mode == "ESP32 USB Serial (Live Hardware)":
     if st.sidebar.button("Refresh COM Ports"):
         st.rerun()
 
-st.sidebar.header("Stream Controls")
+st.sidebar.header("2. Stream Controls")
 run_live = st.sidebar.toggle("Start Live Stream", value=True)
 refresh_rate = st.sidebar.slider("Refresh Interval (seconds)", 0.2, 3.0, 1.0, 0.2)
+
+st.sidebar.header("3. ML Dataset Recorder")
+record_csv = st.sidebar.toggle("Record Dataset to CSV", value=False)
+csv_path = st.sidebar.text_input("CSV Output Path", value="data/normal_motor_data.csv")
+if record_csv:
+    st.sidebar.success(f"Recording active... ({st.session_state.recorded_rows} rows saved)")
+else:
+    st.sidebar.caption(f"Total rows saved this session: {st.session_state.recorded_rows}")
 
 dashboard_placeholder = st.empty()
 
@@ -49,11 +89,36 @@ def render_frame(packet: dict, source_label: str):
     # Run Person 2's OpenCV thermal image processing & feature extraction
     heatmap_rgb, thermal_feats = generate_thermal_heatmap(grid)
 
-    vib_mag = float(np.sqrt(
+    vib_mag = round(float(np.sqrt(
         packet["vibration_x"]**2 +
         packet["vibration_y"]**2 +
         packet["vibration_z"]**2
-    ))
+    )), 4)
+
+    # Combine all 15 fused features + timestamp into one clean dictionary
+    fused_record = {
+        "timestamp": packet["timestamp"],
+        "surface_temperature": packet["surface_temperature"],
+        "current": packet["current"],
+        "rpm": packet["rpm"],
+        "vibration_x": packet["vibration_x"],
+        "vibration_y": packet["vibration_y"],
+        "vibration_z": packet["vibration_z"],
+        "vibration_mag": vib_mag,
+        "thermal_max": thermal_feats["thermal_max"],
+        "thermal_min": thermal_feats["thermal_min"],
+        "thermal_mean": thermal_feats["thermal_mean"],
+        "thermal_std": thermal_feats["thermal_std"],
+        "thermal_range": thermal_feats["thermal_range"],
+        "hotspot_count": thermal_feats["hotspot_count"],
+        "center_vs_border_diff": thermal_feats["center_vs_border_diff"],
+        "thermal_rate_of_change": thermal_feats["thermal_rate_of_change"],
+    }
+
+    # Save to CSV if recording toggle is ON
+    if record_csv:
+        append_row_to_csv(csv_path, fused_record)
+        st.session_state.recorded_rows += 1
 
     st.session_state.history.append({
         "Time": packet["timestamp"],
@@ -61,12 +126,13 @@ def render_frame(packet: dict, source_label: str):
         "Thermal Max (°C)": thermal_feats["thermal_max"],
         "Current (A)": packet["current"],
         "RPM": packet["rpm"],
-        "Vibration Mag (g)": round(vib_mag, 3)
+        "Vibration Mag (g)": vib_mag
     })
     hist_df = pd.DataFrame(st.session_state.history)
 
     with dashboard_placeholder.container():
-        st.success(f"STATUS: NORMAL | Source: {source_label} | Last Update: {packet['timestamp']}")
+        rec_badge = " | 🔴 RECORDING CSV" if record_csv else ""
+        st.success(f"STATUS: NORMAL | Source: {source_label} | Last Update: {packet['timestamp']}{rec_badge}")
 
         # Row 1: Key Sensor Metrics
         c1, c2, c3, c4, c5 = st.columns(5)
@@ -161,3 +227,4 @@ else:
                     time.sleep(0.05)
             finally:
                 reader.close()
+                
