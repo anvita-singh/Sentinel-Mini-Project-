@@ -1,0 +1,7 @@
+numpy
+opencv-python
+pandas
+scikit-learn
+streamlit
+pyserial
+plotly
