@@ -196,7 +196,12 @@ def render_frame(packet: dict, source_label: str):
         c2.metric("Thermal Max (AMG8833)", f"{thermal_feats['thermal_max']} °C")
         c3.metric("Current (ACS712)", f"{packet['current']} A")
         c4.metric("Speed (A3144)", f"{packet['rpm']} RPM")
-        c5.metric("Anomaly Score (ML)", f"{anomaly_score:+.4f}", delta=health_status)
+        c5.metric(
+            "Anomaly Score (ML)",
+            f"{anomaly_score:+.4f}",
+            delta=health_status,
+            delta_color="normal" if health_status == "NORMAL" else "inverse"
+        )
 
         st.divider()
 
@@ -287,5 +292,3 @@ else:
                     time.sleep(0.05)
             finally:
                 reader.close()
-                
-                
