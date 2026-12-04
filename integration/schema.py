@@ -1,7 +1,7 @@
 import random
 from datetime import datetime
 
-REQUIRED_KEYS = [
+RAW_PACKET_KEYS = [
     "timestamp",
     "surface_temperature",
     "current",
@@ -12,10 +12,12 @@ REQUIRED_KEYS = [
     "thermal_grid",
 ]
 
+REQUIRED_KEYS = RAW_PACKET_KEYS
+
 def validate_packet(packet: dict) -> bool:
     if not isinstance(packet, dict):
         return False
-    for key in REQUIRED_KEYS:
+    for key in RAW_PACKET_KEYS:
         if key not in packet:
             return False
     grid = packet["thermal_grid"]
@@ -24,24 +26,24 @@ def validate_packet(packet: dict) -> bool:
     return all(isinstance(row, list) and len(row) == 8 for row in grid)
 
 def generate_mock_packet() -> dict:
-    base_temp = round(random.uniform(33.0, 35.0), 2)
+    ambient_temp = round(random.uniform(30.4, 31.2), 2)
     grid = []
     for r in range(8):
         row = []
         for c in range(8):
             dist_from_center = abs(r - 3.5) + abs(c - 3.5)
-            pixel_temp = base_temp + max(0.0, (4.0 - dist_from_center) * 0.4) + random.uniform(-0.3, 0.3)
+            pixel_temp = ambient_temp + max(0.0, (4.5 - dist_from_center) * 0.85) + random.uniform(-0.25, 0.25)
             row.append(round(pixel_temp, 2))
         grid.append(row)
 
+    max_grid = max(max(row) for row in grid)
     return {
         "timestamp": datetime.now().strftime("%H:%M:%S"),
-        "surface_temperature": round(base_temp + random.uniform(-0.3, 0.4), 2),
-        "current": round(random.uniform(0.40, 0.50), 3),
-        "rpm": round(random.uniform(985.0, 1015.0), 1),
-        "vibration_x": round(random.uniform(0.03, 0.08), 3),
-        "vibration_y": round(random.uniform(0.03, 0.08), 3),
-        "vibration_z": round(random.uniform(0.95, 1.02), 3),
+        "surface_temperature": round(max_grid - random.uniform(0.2, 0.6), 2),
+        "current": round(random.uniform(0.42, 0.47), 3),
+        "rpm": round(random.uniform(985.0, 1005.0), 1),
+        "vibration_x": round(random.uniform(0.03, 0.07), 3),
+        "vibration_y": round(random.uniform(0.03, 0.07), 3),
+        "vibration_z": round(random.uniform(0.97, 1.01), 3),
         "thermal_grid": grid,
     }
-
