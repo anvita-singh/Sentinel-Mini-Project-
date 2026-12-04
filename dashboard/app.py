@@ -1,0 +1,151 @@
+import sys
+import os
+import time
+from collections import deque
+import numpy as np
+import pandas as pd
+import streamlit as st
+import plotly.express as px
+
+# Allow importing from the integration folder
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+from integration.schema import generate_mock_packet
+from integration.sensor_reader import list_available_ports, ESP32SerialReader
+
+st.set_page_config(page_title="SENTINEL | Motor Health Monitor", layout="wide")
+
+st.title("SENTINEL — Predictive Maintenance Dashboard")
+
+if "history" not in st.session_state:
+    st.session_state.history = deque(maxlen=30)
+
+# --- Sidebar: Data Source & Controls ---
+st.sidebar.header("Data Source")
+data_mode = st.sidebar.radio(
+    "Select Input Mode",
+    ["Simulated Stream (Testing)", "ESP32 USB Serial (Live Hardware)"]
+)
+
+selected_port = None
+if data_mode == "ESP32 USB Serial (Live Hardware)":
+    ports = list_available_ports()
+    if ports:
+        selected_port = st.sidebar.selectbox("Select ESP32 COM Port", ports)
+    else:
+        st.sidebar.warning("No COM ports detected. Plug in the ESP32 USB cable and click Refresh.")
+    if st.sidebar.button("Refresh COM Ports"):
+        st.rerun()
+
+st.sidebar.header("Stream Controls")
+run_live = st.sidebar.toggle("Start Live Stream", value=True)
+refresh_rate = st.sidebar.slider("Refresh Interval (seconds)", 0.2, 3.0, 1.0, 0.2)
+
+dashboard_placeholder = st.empty()
+
+def render_frame(packet: dict, source_label: str):
+    grid = np.array(packet["thermal_grid"])
+    t_max = float(np.max(grid))
+    t_avg = float(np.mean(grid))
+    vib_mag = float(np.sqrt(
+        packet["vibration_x"]**2 +
+        packet["vibration_y"]**2 +
+        packet["vibration_z"]**2
+    ))
+
+    st.session_state.history.append({
+        "Time": packet["timestamp"],
+        "Surface Temp (°C)": packet["surface_temperature"],
+        "Thermal Max (°C)": round(t_max, 2),
+        "Current (A)": packet["current"],
+        "RPM": packet["rpm"],
+        "Vibration Mag (g)": round(vib_mag, 3)
+    })
+    hist_df = pd.DataFrame(st.session_state.history)
+
+    with dashboard_placeholder.container():
+        st.success(f"STATUS: NORMAL | Source: {source_label} | Last Update: {packet['timestamp']}")
+
+        # Row 1: Key Sensor Metrics
+        c1, c2, c3, c4, c5 = st.columns(5)
+        c1.metric("Surface Temp (DS18B20)", f"{packet['surface_temperature']} °C")
+        c2.metric("Thermal Max (AMG8833)", f"{t_max:.1f} °C")
+        c3.metric("Current (ACS712)", f"{packet['current']} A")
+        c4.metric("Speed (A3144)", f"{packet['rpm']} RPM")
+        c5.metric("Anomaly Score (ML)", "Pending Model")
+
+        st.divider()
+
+        # Row 2: Thermal Heatmap + Vibration Breakdown
+        left_col, right_col = st.columns([1.2, 1])
+
+        with left_col:
+            st.subheader("8x8 Thermal Array Heatmap")
+            fig = px.imshow(
+                grid,
+                color_continuous_scale="Inferno",
+                zmin=25,
+                zmax=50,
+                labels=dict(color="Temp (°C)"),
+                text_auto=".1f"
+            )
+            fig.update_layout(height=380, margin=dict(l=10, r=10, t=10, b=10))
+            st.plotly_chart(fig, width="stretch")
+
+        with right_col:
+            st.subheader("Vibration & Thermal Summary")
+            st.write(f"**Average Array Temperature:** {t_avg:.2f} °C")
+            st.write(f"**Total Vibration Magnitude:** {vib_mag:.3f} g")
+            st.write(f"**X / Y / Z Axes:** `{packet['vibration_x']}` / `{packet['vibration_y']}` / `{packet['vibration_z']}` g")
+            st.info("OpenCV interpolated heatmap (Person 2) and Isolation Forest status (Person 3) will plug in here next.")
+
+        st.divider()
+
+        # Row 3: Live Historical Trend Graphs
+        st.subheader("Live Sensor Trends (Last 30 Readings)")
+        g1, g2 = st.columns(2)
+        with g1:
+            fig_temp = px.line(
+                hist_df,
+                x="Time",
+                y=["Surface Temp (°C)", "Thermal Max (°C)"],
+                title="Temperature History"
+            )
+            fig_temp.update_layout(height=280, margin=dict(l=10, r=10, t=35, b=10))
+            st.plotly_chart(fig_temp, width="stretch")
+
+        with g2:
+            fig_curr = px.line(
+                hist_df,
+                x="Time",
+                y=["Current (A)", "Vibration Mag (g)"],
+                title="Current & Vibration Magnitude History"
+            )
+            fig_curr.update_layout(height=280, margin=dict(l=10, r=10, t=35, b=10))
+            st.plotly_chart(fig_curr, width="stretch")
+
+# --- Execution Loop ---
+if data_mode == "Simulated Stream (Testing)":
+    if run_live:
+        while True:
+            render_frame(generate_mock_packet(), "Simulated Stream")
+            time.sleep(refresh_rate)
+    else:
+        render_frame(generate_mock_packet(), "Simulated Stream (Paused)")
+else:
+    if not selected_port:
+        st.warning("Connect the ESP32 via USB cable and select its COM port in the sidebar.")
+    else:
+        reader = ESP32SerialReader(port=selected_port, baudrate=115200)
+        ok, msg = reader.connect()
+        if not ok:
+            st.error(msg)
+        else:
+            try:
+                while run_live:
+                    pkt = reader.read_packet()
+                    if pkt:
+                        render_frame(pkt, f"ESP32 ({selected_port})")
+                    time.sleep(0.05)
+            finally:
+                reader.close()
+                
