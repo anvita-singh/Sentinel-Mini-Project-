@@ -49,7 +49,28 @@ def score_packet_fast(packet: dict, loaded_artifact: dict) -> dict:
     raw_score = float(loaded_artifact["model"].decision_function(X_scaled)[0])
     prediction = int(loaded_artifact["model"].predict(X_scaled)[0])
 
-    if prediction == -1 and raw_score < -0.05:
+    surf_temp = float(packet.get("surface_temperature", 0.0))
+    curr = float(packet.get("current", 0.0))
+    vx = float(packet.get("vibration_x", 0.0))
+    vy = float(packet.get("vibration_y", 0.0))
+    vz = float(packet.get("vibration_z", 9.81))
+    vib_delta = abs((vx**2 + vy**2 + vz**2) ** 0.5 - 9.81)
+    grid = packet.get("thermal_grid") or [[25.0]]
+    flat_grid = [float(val) for row in grid for val in row]
+    max_grid = max(flat_grid) if flat_grid else 25.0
+    spread_grid = (max_grid - (sum(flat_grid) / len(flat_grid))) if flat_grid else 0.0
+
+    if surf_temp > 33.0:
+        status = "OVERHEATING"
+    elif max_grid > 32.0 or spread_grid > 4.5:
+        status = "THERMAL HOTSPOT"
+    elif curr > 0.55:
+        status = "OVERCURRENT / STALL"
+    elif vib_delta > 1.5:
+        status = "HIGH VIBRATION"
+    elif curr < 0.08:
+        status = "POWER LOSS / STOPPED"
+    elif prediction == -1 and raw_score < -0.05:
         status = "ANOMALY DETECTED"
     elif prediction == -1 or raw_score < 0.02:
         status = "WARNING"
@@ -184,7 +205,7 @@ def render_frame(packet: dict, source_label: str):
         rec_badge = " | 🔴 RECORDING CSV" if record_csv else ""
         banner_text = f"STATUS: {health_status} | Source: {source_label} | Last Update: {packet['timestamp']}{rec_badge}"
 
-        if health_status == "ANOMALY DETECTED":
+        if health_status in ("ANOMALY DETECTED", "OVERHEATING", "THERMAL HOTSPOT", "OVERCURRENT / STALL", "HIGH VIBRATION", "POWER LOSS / STOPPED"):
             st.error(f"🚨 {banner_text}")
         elif health_status in ("WARNING", "UNTRAINED"):
             st.warning(f"⚠️ {banner_text}")
